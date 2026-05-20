@@ -3,14 +3,20 @@ name: Publish to PyPI
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: publish-scarpshield-${{ github.ref_name }}
+  cancel-in-progress: true
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     environment: pypi
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       
