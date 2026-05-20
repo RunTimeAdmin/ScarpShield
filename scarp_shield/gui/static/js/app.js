@@ -8,10 +8,17 @@
 
   /* ── API Helper ─────────────────────────────────────────────── */
   async function api(method, path, body = null) {
+    const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
+    const upperMethod = method.toUpperCase();
     const opts = {
-      method: method.toUpperCase(),
+      method: upperMethod,
+      credentials: 'same-origin',
       headers: { 'Accept': 'application/json' }
     };
+
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(upperMethod) && csrfToken) {
+      opts.headers['X-CSRF-Token'] = csrfToken;
+    }
 
     if (body !== null) {
       opts.headers['Content-Type'] = 'application/json';

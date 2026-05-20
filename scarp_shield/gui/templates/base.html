@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="csrf-token" content="{{ csrf_token }}">
   <meta name="theme-color" content="#0F141A">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="ScarpShield — Smart contract monitoring by CounterScarp.io">
@@ -36,6 +37,9 @@
       </div>
       <a href="https://counterscarp.io" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">
         counterscarp.io &#8599;
+      </a>
+      <a href="https://app.counterscarp.io" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">
+        Connect to Counterscarp &#8599;
       </a>
       {% if session.get('authenticated') %}
       <a href="/logout" class="btn btn-ghost btn-sm">Logout</a>
@@ -74,6 +78,12 @@
         <a href="/logs" class="{% if request.path.startswith('/logs') %}active{% endif %}">
           <span class="nav-icon">&#9776;</span>
           <span class="nav-text">Logs</span>
+        </a>
+      </li>
+      <li>
+        <a href="https://app.counterscarp.io" target="_blank" rel="noopener">
+          <span class="nav-icon">&#8599;</span>
+          <span class="nav-text">Connect Counterscarp</span>
         </a>
       </li>
     </ul>

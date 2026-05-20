@@ -113,7 +113,11 @@ def enable_alert(
 ):
     """Enable an alert channel."""
     config = load_config()
-    config = configure_alert(config, channel, enabled=True)
+    try:
+        config = configure_alert(config, channel, enabled=True)
+    except ValueError as e:
+        typer.echo(f"[!] {e}")
+        raise typer.Exit(1)
     save_config(config)
     typer.echo(f"[+] {channel} alerts enabled")
 
@@ -127,7 +131,11 @@ def disable_alert(
 ):
     """Disable an alert channel."""
     config = load_config()
-    config = configure_alert(config, channel, enabled=False)
+    try:
+        config = configure_alert(config, channel, enabled=False)
+    except ValueError as e:
+        typer.echo(f"[!] {e}")
+        raise typer.Exit(1)
     save_config(config)
     typer.echo(f"[-] {channel} alerts disabled")
 
@@ -150,13 +158,17 @@ def setup_email(
     """Configure email (SMTP) alerts."""
     config = load_config()
     to_list = [t.strip() for t in to.split(",")]
-    config = configure_alert(
-        config, "email", enabled=True,
-        smtp_host=host, smtp_port=port,
-        smtp_user=user, smtp_password=password,
-        from_address=from_addr or user,
-        to_addresses=to_list
-    )
+    try:
+        config = configure_alert(
+            config, "email", enabled=True,
+            smtp_host=host, smtp_port=port,
+            smtp_user=user, smtp_password=password,
+            from_address=from_addr or user,
+            to_addresses=to_list
+        )
+    except ValueError as e:
+        typer.echo(f"[!] {e}")
+        raise typer.Exit(1)
     save_config(config)
     typer.echo(f"[+] Email alerts configured -> {to}")
 
@@ -169,10 +181,14 @@ def setup_discord(
 ):
     """Configure Discord webhook alerts."""
     config = load_config()
-    config = configure_alert(
-        config, "discord", enabled=True,
-        webhook_url=webhook_url
-    )
+    try:
+        config = configure_alert(
+            config, "discord", enabled=True,
+            webhook_url=webhook_url
+        )
+    except ValueError as e:
+        typer.echo(f"[!] {e}")
+        raise typer.Exit(1)
     save_config(config)
     typer.echo("[+] Discord alerts configured")
 
@@ -185,10 +201,14 @@ def setup_slack(
 ):
     """Configure Slack webhook alerts."""
     config = load_config()
-    config = configure_alert(
-        config, "slack", enabled=True,
-        webhook_url=webhook_url
-    )
+    try:
+        config = configure_alert(
+            config, "slack", enabled=True,
+            webhook_url=webhook_url
+        )
+    except ValueError as e:
+        typer.echo(f"[!] {e}")
+        raise typer.Exit(1)
     save_config(config)
     typer.echo("[+] Slack alerts configured")
 
@@ -204,10 +224,14 @@ def setup_telegram(
 ):
     """Configure Telegram bot alerts (optional)."""
     config = load_config()
-    config = configure_alert(
-        config, "telegram", enabled=True,
-        bot_token=token, chat_id=chat_id
-    )
+    try:
+        config = configure_alert(
+            config, "telegram", enabled=True,
+            bot_token=token, chat_id=chat_id
+        )
+    except ValueError as e:
+        typer.echo(f"[!] {e}")
+        raise typer.Exit(1)
     save_config(config)
     typer.echo("[+] Telegram alerts configured")
 
@@ -287,19 +311,31 @@ def gui(
     no_browser: bool = typer.Option(
         False, "--no-browser", help="Do not open browser automatically"
     ),
+    no_auth: bool = typer.Option(
+        False, "--no-auth", help="Disable dashboard authentication (not recommended)"
+    ),
     password: str = typer.Option(
-        None, "--password", "-P", help="Set dashboard password (enables authentication)"
+        None, "--password", "-P", help="Dashboard password (required unless --no-auth)"
     ),
 ):
     """Launch the ScarpShield web dashboard."""
     from .gui import create_app
 
-    if password is None and host == "0.0.0.0":
-        typer.echo(
-            "WARNING: Dashboard exposed without authentication. Use --password to protect."
+    if no_auth and password:
+        typer.echo("[!] Use either --password or --no-auth, not both.")
+        raise typer.Exit(1)
+
+    if not no_auth and not password:
+        password = typer.prompt(
+            "Set dashboard password", hide_input=True, confirmation_prompt=True
         )
 
-    app_flask = create_app(password=password)
+    if no_auth and host == "0.0.0.0":
+        typer.echo(
+            "WARNING: Dashboard exposed without authentication on all interfaces."
+        )
+
+    app_flask = create_app(password=None if no_auth else password)
     url = f"http://{host}:{port}"
 
     banner = f"""╔══════════════════════════════════════════╗

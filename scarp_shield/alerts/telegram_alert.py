@@ -14,7 +14,7 @@ class TelegramAlert(AlertBackend):
     """Send alerts via Telegram bot (optional)."""
 
     async def send(self, message: str, metadata: dict = None):
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._send_sync, message, metadata)
 
     def _send_sync(self, message: str, metadata: dict = None):
@@ -33,7 +33,6 @@ class TelegramAlert(AlertBackend):
         payload = json.dumps({
             "chat_id": chat_id,
             "text": message,
-            "parse_mode": "HTML"
         }).encode("utf-8")
 
         req = urllib.request.Request(

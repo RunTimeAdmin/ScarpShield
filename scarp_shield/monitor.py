@@ -10,7 +10,6 @@ from web3 import Web3
 from .config import load_config, get_rpc_url
 from .alerts.base import (
     format_alert,
-    classify_severity,
     SEVERITY_INFO,
     SEVERITY_WARNING,
     SEVERITY_CRITICAL,
@@ -40,8 +39,10 @@ ADMIN_SIGS = {
     "upgradeTo": "0x3659cfe6",
     "upgradeToAndCall": "0x4f1ef286",
 }
+ADMIN_SIG_BY_SELECTOR = {selector: name for name, selector in ADMIN_SIGS.items()}
 
 MAX_BLOCK_RANGE = 100
+RPC_TIMEOUT_SECONDS = 10
 
 ERC20_DECIMALS_ABI = [
     {
@@ -95,7 +96,7 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
         chain = c.get("chain", "ethereum")
         if chain not in chains:
             rpc = get_rpc_url(config, chain)
-            w3 = Web3(Web3.HTTPProvider(rpc))
+            w3 = Web3(Web3.HTTPProvider(rpc, request_kwargs={"timeout": RPC_TIMEOUT_SECONDS}))
             if w3.is_connected():
                 if not stop_event:
                     print(f"  [{chain}] Connected")
@@ -130,19 +131,19 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
             contracts = config.get("contracts", [])
             interval = config.get("poll_interval_seconds", 15)
 
+            contracts_by_chain = {}
             for entry in contracts:
+                chain = entry.get("chain", "ethereum")
+                contracts_by_chain.setdefault(chain, []).append(entry)
+
+            for chain, chain_contracts in contracts_by_chain.items():
                 if stop_event and stop_event.is_set():
                     break
-
-                addr = entry["address"]
-                chain = entry.get("chain", "ethereum")
-                label = entry.get("label", addr[:10])
-                events = entry.get("events", [])
 
                 # Lazy-connect to newly added chains
                 if chain not in chains:
                     rpc = get_rpc_url(config, chain)
-                    w3 = Web3(Web3.HTTPProvider(rpc))
+                    w3 = Web3(Web3.HTTPProvider(rpc, request_kwargs={"timeout": RPC_TIMEOUT_SECONDS}))
                     if w3.is_connected():
                         chains[chain] = w3
                         try:
@@ -179,34 +180,30 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
                                 f"blocks (backfill cap)"
                             )
                         prev = current - MAX_BLOCK_RANGE
-                        last_block[chain] = prev
 
-                    # Check event logs
-                    _check_events(
-                        w3, addr, label, chain,
-                        prev, current, events,
-                        dispatcher, config, loop, on_event
-                    )
-
-                    # Check pending txns for admin calls
-                    if config.get("filters", {}).get(
-                        "watch_admin_events", True
-                    ):
-                        _check_admin_calls(
+                    for entry in chain_contracts:
+                        addr = entry["address"]
+                        label = entry.get("label", addr[:10])
+                        events = entry.get("events", [])
+                        _check_events(
                             w3, addr, label, chain,
-                            prev, current,
-                            dispatcher, loop, on_event
+                            prev, current, events,
+                            dispatcher, config, loop, on_event
                         )
+
+                        if config.get("filters", {}).get("watch_admin_events", True):
+                            _check_admin_calls(
+                                w3, addr, label, chain,
+                                prev, current,
+                                dispatcher, loop, on_event
+                            )
 
                     last_block[chain] = current
                     failures[chain] = 0
 
                 except Exception as e:
                     if not stop_event:
-                        print(
-                            f"[!] Error checking {label} "
-                            f"on {chain}: {e}"
-                        )
+                        print(f"[!] Error checking chain {chain}: {e}")
                     failures[chain] = min(failures.get(chain, 0) + 1, 5)
                     last_failure_time[chain] = time.time()
 
@@ -245,7 +242,9 @@ def _check_events(
         if not sig:
             continue
 
-        decimals = get_token_decimals(w3, address)
+        decimals = 18
+        if event_name in {"Transfer", "Approval"}:
+            decimals = get_token_decimals(w3, address)
 
         try:
             logs = w3.eth.get_logs({
@@ -288,6 +287,7 @@ def _check_events(
                 "contract": label,
                 "chain": chain,
                 "severity": severity,
+                "tx_hash": log.get("transactionHash", b"").hex(),
             }
             loop.run_until_complete(
                 dispatcher.dispatch(alert_msg, metadata)
@@ -360,31 +360,32 @@ def _check_admin_calls(
                     continue
                 inp = tx.get("input", "0x")
                 sel = inp[:10] if len(inp) >= 10 else ""
-                for fname, fsig in ADMIN_SIGS.items():
-                    if sel == fsig:
-                        event_type = f"ADMIN: {fname}()"
-                        msg = format_alert(
-                            event_type=event_type,
-                            contract=f"{label} ({address})",
-                            details=(
-                                f"Caller: {tx.get('from')}\n"
-                                f"          Tx: "
-                                f"{tx['hash'].hex()}"
-                            ),
-                            chain=chain,
-                            severity=SEVERITY_CRITICAL
-                        )
-                        metadata = {
-                            "event_type": event_type,
-                            "contract": label,
-                            "chain": chain,
-                            "severity": SEVERITY_CRITICAL,
-                        }
-                        loop.run_until_complete(
-                            dispatcher.dispatch(msg, metadata)
-                        )
-                        if on_event:
-                            on_event(msg)
+                fname = ADMIN_SIG_BY_SELECTOR.get(sel)
+                if fname:
+                    event_type = f"ADMIN: {fname}()"
+                    msg = format_alert(
+                        event_type=event_type,
+                        contract=f"{label} ({address})",
+                        details=(
+                            f"Caller: {tx.get('from')}\n"
+                            f"          Tx: "
+                            f"{tx['hash'].hex()}"
+                        ),
+                        chain=chain,
+                        severity=SEVERITY_CRITICAL
+                    )
+                    metadata = {
+                        "event_type": event_type,
+                        "contract": label,
+                        "chain": chain,
+                        "severity": SEVERITY_CRITICAL,
+                        "tx_hash": tx["hash"].hex(),
+                    }
+                    loop.run_until_complete(
+                        dispatcher.dispatch(msg, metadata)
+                    )
+                    if on_event:
+                        on_event(msg)
     except Exception as e:
         print(f"[!] Admin check error on {label}: {e}")
 

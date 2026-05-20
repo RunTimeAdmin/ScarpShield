@@ -16,7 +16,7 @@ class DiscordAlert(AlertBackend):
     """Send alerts to a Discord channel via webhook."""
 
     async def send(self, message: str, metadata: dict = None):
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._send_sync, message, metadata)
 
     def _send_sync(self, message: str, metadata: dict = None):
@@ -24,6 +24,9 @@ class DiscordAlert(AlertBackend):
             self.settings.get("webhook_url", "")
         if not webhook_url:
             print("[!] Discord webhook URL not set. Skipping.")
+            return
+        if not webhook_url.startswith("https://"):
+            print("[!] Discord webhook URL must use HTTPS. Skipping.")
             return
 
         # Fallback to plain text when metadata is not available

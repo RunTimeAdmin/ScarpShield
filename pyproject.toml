@@ -27,9 +27,10 @@ classifiers = [
 ]
 
 dependencies = [
-    "web3>=6.0.0",
-    "typer>=0.9.0",
-    "flask>=3.0.0",
+    "web3~=6.0",
+    "typer~=0.9",
+    "flask~=3.0",
+    "bcrypt~=4.1",
 ]
 
 [project.urls]

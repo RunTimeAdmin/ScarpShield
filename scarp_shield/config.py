@@ -1,7 +1,9 @@
 # ScarpShield - Official monitoring tool for CounterScarp.io
 # https://counterscarp.io
 
+import copy
 import json
+import os
 from pathlib import Path
 from dataclasses import dataclass, field
 
@@ -86,21 +88,76 @@ DEFAULT_CONFIG = {
     }
 }
 
+KNOWN_CHAINS = {"ethereum", "polygon", "bsc", "arbitrum", "base"}
+ALERT_CHANNELS = set(DEFAULT_CONFIG["alerts"].keys())
+
+
+def _default_config_copy() -> dict:
+    """Return an isolated deep copy of default config."""
+    return copy.deepcopy(DEFAULT_CONFIG)
+
+
+def _merge_defaults(config: dict) -> dict:
+    """Merge a potentially partial config onto defaults."""
+    merged = _default_config_copy()
+    if not isinstance(config, dict):
+        return merged
+
+    # Top-level scalar values
+    for key in ("project", "tool", "version", "poll_interval_seconds"):
+        if key in config:
+            merged[key] = config[key]
+
+    # Collections
+    if isinstance(config.get("contracts"), list):
+        merged["contracts"] = config["contracts"]
+    if isinstance(config.get("rpc_endpoints"), dict):
+        merged["rpc_endpoints"].update(config["rpc_endpoints"])
+    if isinstance(config.get("filters"), dict):
+        merged["filters"].update(config["filters"])
+
+    # Alerts with per-channel settings
+    if isinstance(config.get("alerts"), dict):
+        for channel, payload in config["alerts"].items():
+            if channel not in ALERT_CHANNELS or not isinstance(payload, dict):
+                continue
+            if "enabled" in payload:
+                merged["alerts"][channel]["enabled"] = bool(payload["enabled"])
+            if isinstance(payload.get("settings"), dict):
+                merged["alerts"][channel]["settings"].update(payload["settings"])
+
+    return merged
+
 
 def load_config() -> dict:
     """Load config from config.json, creating default if missing."""
     if CONFIG_FILE.exists():
         try:
-            return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            raw = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            return _merge_defaults(raw)
         except json.JSONDecodeError:
             print("[!] config.json is malformed. Loading defaults.")
-            return DEFAULT_CONFIG.copy()
-    return DEFAULT_CONFIG.copy()
+            return _default_config_copy()
+    return _default_config_copy()
 
 
 def save_config(config: dict) -> None:
-    """Save config to config.json."""
-    CONFIG_FILE.write_text(json.dumps(config, indent=2), encoding="utf-8")
+    """Save config to config.json atomically with restrictive permissions."""
+    normalized = _merge_defaults(config)
+    payload = json.dumps(normalized, indent=2)
+
+    tmp_path = CONFIG_FILE.with_suffix(".tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, CONFIG_FILE)
+
+    # Best effort hardening for sensitive settings (no-op on unsupported FS).
+    try:
+        os.chmod(CONFIG_FILE, 0o600)
+    except OSError:
+        pass
 
 
 def get_enabled_alerts(config: dict) -> list[str]:
@@ -117,6 +174,12 @@ def get_rpc_url(config: dict, chain: str) -> str:
 
 def add_contract(config: dict, address: str, label: str = "", chain: str = "ethereum") -> dict:
     """Add a contract to the watchlist."""
+    chain = str(chain).lower().strip()
+    if chain not in KNOWN_CHAINS:
+        raise ValueError(
+            f"Unsupported chain '{chain}'. Allowed: {', '.join(sorted(KNOWN_CHAINS))}"
+        )
+
     # Validate and checksum the address
     try:
         address = Web3.to_checksum_address(address)
@@ -147,6 +210,12 @@ def remove_contract(config: dict, address: str) -> dict:
 
 def configure_alert(config: dict, channel: str, enabled: bool, **settings) -> dict:
     """Enable/disable and configure an alert channel."""
+    channel = str(channel).lower().strip()
+    if channel not in ALERT_CHANNELS:
+        raise ValueError(
+            f"Unsupported alert channel '{channel}'. Allowed: {', '.join(sorted(ALERT_CHANNELS))}"
+        )
+
     if channel not in config.get("alerts", {}):
         config.setdefault("alerts", {})[channel] = {"enabled": False, "settings": {}}
     config["alerts"][channel]["enabled"] = enabled

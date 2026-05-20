@@ -3,6 +3,7 @@
 
 import asyncio
 import os
+import ssl
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -14,7 +15,7 @@ class EmailAlert(AlertBackend):
     """Send alerts via SMTP email."""
 
     async def send(self, message: str, metadata: dict = None):
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, self._send_sync, message, metadata)
 
     def _send_sync(self, message: str, metadata: dict = None):
@@ -54,8 +55,9 @@ class EmailAlert(AlertBackend):
         msg.attach(MIMEText(message, "plain"))
 
         try:
-            with smtplib.SMTP(host, port) as server:
-                server.starttls()
+            tls_context = ssl.create_default_context()
+            with smtplib.SMTP(host, port, timeout=10) as server:
+                server.starttls(context=tls_context)
                 server.login(user, password)
                 server.sendmail(
                     from_addr, to_addrs, msg.as_string()
