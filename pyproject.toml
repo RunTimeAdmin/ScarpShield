@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "scarpshield"
-version = "1.0.2"
+version = "1.0.3"
 description = "Free, self-hosted smart contract monitoring. Real-time alerts when something happens on-chain."
 readme = "README.md"
 license = {text = "MIT"}
