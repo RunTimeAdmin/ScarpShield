@@ -13,7 +13,7 @@ If you discover a security vulnerability in ScarpShield, please report it respon
 
 **Do NOT open a public GitHub issue for security vulnerabilities.**
 
-Instead, please email: **ccie14019@gmail.com**
+Instead, please email: **david@runtimeadmin.com**
 
 Include:
 - Description of the vulnerability
