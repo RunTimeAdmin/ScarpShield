@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "contracts": [],
   "rpc_endpoints": {
-    "ethereum": "https://eth.llamarpc.com",
-    "polygon": "https://polygon-rpc.com",
+    "ethereum": "https://ethereum-rpc.publicnode.com",
+    "polygon": "https://polygon-bor-rpc.publicnode.com",
     "bsc": "https://bsc-dataseed.binance.org",
     "arbitrum": "https://arb1.arbitrum.io/rpc",
     "base": "https://mainnet.base.org"
@@ -48,7 +48,7 @@
     }
   },
   "filters": {
-    "min_transfer_value_eth": 0.0,
+    "min_transfer_value": 0.0,
     "watch_admin_events": true,
     "watch_large_transfers": true,
     "watch_approvals": true

@@ -203,6 +203,17 @@ def _preserve_secret(existing_value, incoming_value):
     return incoming_value
 
 
+def _restore_masked_secrets(incoming: dict, existing: dict) -> None:
+    """Put stored secrets back where the dashboard returned its placeholder."""
+    for name, channel in (incoming.get("alerts") or {}).items():
+        settings = channel.get("settings") if isinstance(channel, dict) else None
+        if not isinstance(settings, dict):
+            continue
+        stored = existing["alerts"].get(name, {}).get("settings", {})
+        for key in _SECRET_KEYS & settings.keys():
+            settings[key] = _preserve_secret(stored.get(key, ""), settings[key])
+
+
 def _validate_config_payload(payload: dict):
     """Validate config payload shape and bounds."""
     if not isinstance(payload, dict):
@@ -580,6 +591,7 @@ def register_routes(app: Flask):
         if data.get("_full_replace") or "contracts" in data:
             replacement = dict(data)
             replacement.pop("_full_replace", None)
+            _restore_masked_secrets(replacement, load_config())
             save_config(replacement)
             return jsonify({"success": True})
 

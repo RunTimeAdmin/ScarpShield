@@ -5,7 +5,9 @@ import asyncio
 import json
 import time
 from pathlib import Path
+from hexbytes import HexBytes
 from web3 import Web3
+from web3.middleware import geth_poa_middleware
 
 from .config import load_config, get_rpc_url
 from .alerts.base import (
@@ -63,6 +65,18 @@ STATE_FILE = PROJECT_ROOT / ".scarpshield_state.json"
 _token_decimals = {}
 
 
+def _connect(config, chain):
+    """Return a Web3 client for the chain's configured RPC endpoint."""
+    w3 = Web3(Web3.HTTPProvider(
+        get_rpc_url(config, chain),
+        request_kwargs={"timeout": RPC_TIMEOUT_SECONDS},
+    ))
+    # BSC and Polygon blocks carry more than 32 bytes of extraData, and web3
+    # refuses to read them without this. It changes nothing on other chains.
+    w3.middleware_onion.inject(geth_poa_middleware, layer=0)
+    return w3
+
+
 def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
     """Main monitoring loop."""
     config = load_config()
@@ -95,8 +109,7 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
     for c in contracts:
         chain = c.get("chain", "ethereum")
         if chain not in chains:
-            rpc = get_rpc_url(config, chain)
-            w3 = Web3(Web3.HTTPProvider(rpc, request_kwargs={"timeout": RPC_TIMEOUT_SECONDS}))
+            w3 = _connect(config, chain)
             if w3.is_connected():
                 if not stop_event:
                     print(f"  [{chain}] Connected")
@@ -142,8 +155,7 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
 
                 # Lazy-connect to newly added chains
                 if chain not in chains:
-                    rpc = get_rpc_url(config, chain)
-                    w3 = Web3(Web3.HTTPProvider(rpc, request_kwargs={"timeout": RPC_TIMEOUT_SECONDS}))
+                    w3 = _connect(config, chain)
                     if w3.is_connected():
                         chains[chain] = w3
                         try:
@@ -232,10 +244,7 @@ def _check_events(
 ):
     """Check for watched events on a contract."""
     filters_cfg = config.get("filters", {})
-    min_val = filters_cfg.get(
-        "min_transfer_value",
-        filters_cfg.get("min_transfer_value_eth", 0.0)
-    )
+    min_val = filters_cfg.get("min_transfer_value", 0.0)
 
     for event_name in watch_events:
         sig = EVENT_SIGS.get(event_name)
@@ -358,8 +367,8 @@ def _check_admin_calls(
                 to = (tx.get("to") or "").lower()
                 if to != addr_lower:
                     continue
-                inp = tx.get("input", "0x")
-                sel = inp[:10] if len(inp) >= 10 else ""
+                # web3 returns the input as bytes, not as a hex string
+                sel = "0x" + bytes(HexBytes(tx.get("input") or b"")[:4]).hex()
                 fname = ADMIN_SIG_BY_SELECTOR.get(sel)
                 if fname:
                     event_type = f"ADMIN: {fname}()"

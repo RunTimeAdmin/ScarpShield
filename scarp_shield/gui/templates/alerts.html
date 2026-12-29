@@ -374,7 +374,7 @@
     const watchAdmin = document.getElementById('filter-watch-admin');
     const watchLarge = document.getElementById('filter-watch-large');
 
-    if (minTransfer) minTransfer.value = filters.min_transfer_value_eth ?? 0;
+    if (minTransfer) minTransfer.value = filters.min_transfer_value ?? 0;
     if (watchAdmin) watchAdmin.checked = filters.watch_admin_events !== false;
     if (watchLarge) watchLarge.checked = filters.watch_large_transfers !== false;
   }
@@ -485,7 +485,7 @@
 
     const payload = {
       filters: {
-        min_transfer_value_eth: parseFloat(document.getElementById('filter-min-transfer').value) || 0,
+        min_transfer_value: parseFloat(document.getElementById('filter-min-transfer').value) || 0,
         watch_admin_events: document.getElementById('filter-watch-admin').checked,
         watch_large_transfers: document.getElementById('filter-watch-large').checked
       }
