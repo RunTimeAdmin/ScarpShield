@@ -37,8 +37,8 @@ DEFAULT_CONFIG = {
     "version": "0.1.0",
     "contracts": [],
     "rpc_endpoints": {
-        "ethereum": "https://eth.llamarpc.com",
-        "polygon": "https://polygon-rpc.com",
+        "ethereum": "https://ethereum-rpc.publicnode.com",
+        "polygon": "https://polygon-bor-rpc.publicnode.com",
         "bsc": "https://bsc-dataseed.binance.org",
         "arbitrum": "https://arb1.arbitrum.io/rpc",
         "base": "https://mainnet.base.org",
@@ -115,6 +115,10 @@ def _merge_defaults(config: dict) -> dict:
         merged["rpc_endpoints"].update(config["rpc_endpoints"])
     if isinstance(config.get("filters"), dict):
         merged["filters"].update(config["filters"])
+        # The dashboard used to save this filter under a name the monitor ignored
+        legacy = merged["filters"].pop("min_transfer_value_eth", None)
+        if legacy and not merged["filters"]["min_transfer_value"]:
+            merged["filters"]["min_transfer_value"] = legacy
 
     # Alerts with per-channel settings
     if isinstance(config.get("alerts"), dict):
@@ -169,7 +173,7 @@ def get_enabled_alerts(config: dict) -> list[str]:
 def get_rpc_url(config: dict, chain: str) -> str:
     """Get RPC endpoint for a given chain."""
     endpoints = config.get("rpc_endpoints", {})
-    return endpoints.get(chain, endpoints.get("ethereum", "https://eth.llamarpc.com"))
+    return endpoints.get(chain, endpoints.get("ethereum", DEFAULT_CONFIG["rpc_endpoints"]["ethereum"]))
 
 
 def add_contract(config: dict, address: str, label: str = "", chain: str = "ethereum") -> dict:

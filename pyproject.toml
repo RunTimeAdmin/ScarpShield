@@ -33,6 +33,9 @@ dependencies = [
     "bcrypt~=4.1",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
 [project.urls]
 Homepage = "https://counterscarp.io/shield/"
 Repository = "https://github.com/RunTimeAdmin/ScarpShield"
