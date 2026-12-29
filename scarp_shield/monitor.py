@@ -4,8 +4,10 @@
 import asyncio
 import json
 import time
+from functools import partial
 from pathlib import Path
 from hexbytes import HexBytes
+from requests import RequestException
 from web3 import Web3
 from web3.middleware import geth_poa_middleware
 
@@ -43,7 +45,9 @@ ADMIN_SIGS = {
 }
 ADMIN_SIG_BY_SELECTOR = {selector: name for name, selector in ADMIN_SIGS.items()}
 
-MAX_BLOCK_RANGE = 100
+# How far back to read after a gap. Base makes 2000 blocks in under 7 minutes,
+# Ethereum in about 7 hours.
+MAX_BLOCK_RANGE = 2000
 RPC_TIMEOUT_SECONDS = 10
 
 ERC20_DECIMALS_ABI = [
@@ -121,12 +125,8 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
     # Track last-seen block per chain
     state = load_state()
     last_block = state.get("last_block", {})
-    for chain, w3 in chains.items():
-        try:
-            if chain not in last_block:
-                last_block[chain] = w3.eth.block_number
-        except Exception:
-            last_block[chain] = 0
+    # Per chain, how far each check got if it couldn't read every block
+    unread = state.get("unread", {})
 
     failures = {}
     last_failure_time = {}
@@ -158,11 +158,6 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
                     w3 = _connect(config, chain)
                     if w3.is_connected():
                         chains[chain] = w3
-                        try:
-                            if chain not in last_block:
-                                last_block[chain] = w3.eth.block_number
-                        except Exception:
-                            last_block[chain] = 0
                     else:
                         continue
 
@@ -178,38 +173,52 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
 
                 try:
                     current = w3.eth.block_number
-                    prev = last_block.get(chain, current)
+                    prev = last_block.setdefault(chain, current)
 
                     if current <= prev:
                         continue
 
                     # Backfill cap
-                    if current - prev > MAX_BLOCK_RANGE:
-                        skipped = current - prev - MAX_BLOCK_RANGE
-                        if not stop_event:
-                            print(
-                                f"[!] {chain}: Skipping {skipped} "
-                                f"blocks (backfill cap)"
-                            )
-                        prev = current - MAX_BLOCK_RANGE
+                    oldest = current - MAX_BLOCK_RANGE
+                    if prev < oldest:
+                        _report(
+                            f"[!] {chain}: Skipping {oldest - prev} "
+                            f"blocks (backfill cap)", on_event
+                        )
+                        prev = oldest
 
+                    checks = {}
                     for entry in chain_contracts:
-                        addr = entry["address"]
-                        label = entry.get("label", addr[:10])
-                        events = entry.get("events", [])
-                        _check_events(
-                            w3, addr, label, chain,
-                            prev, current, events,
-                            dispatcher, config, loop, on_event
+                        for event_name in entry.get("events", []):
+                            if event_name in EVENT_SIGS:
+                                checks[f"{event_name} on {entry['address']}"] = partial(
+                                    _check_event, w3, entry, chain, event_name,
+                                    dispatcher, config, loop, on_event
+                                )
+                    if config.get("filters", {}).get("watch_admin_events", True):
+                        checks["admin calls"] = partial(
+                            _check_admin_calls, w3, chain_contracts, chain,
+                            dispatcher, loop, on_event, stop_event
                         )
 
-                        if config.get("filters", {}).get("watch_admin_events", True):
-                            _check_admin_calls(
-                                w3, addr, label, chain,
-                                prev, current,
-                                dispatcher, loop, on_event
-                            )
+                    # A check that can't read a block stops there and carries on
+                    # from it next time, so the others don't repeat their alerts.
+                    behind = unread.get(chain, {})
+                    still_behind = {}
+                    for name, check in checks.items():
+                        done = check(max(behind.get(name, prev), oldest), current)
+                        if done < current:
+                            still_behind[name] = done
 
+                    stopping = stop_event and stop_event.is_set()
+                    if still_behind and not behind and not stopping:
+                        _report(
+                            f"[!] {chain}: Some blocks could not be read. Will "
+                            f"retry from block {min(still_behind.values()) + 1}.",
+                            on_event
+                        )
+
+                    unread[chain] = still_behind
                     last_block[chain] = current
                     failures[chain] = 0
 
@@ -219,7 +228,7 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
                     failures[chain] = min(failures.get(chain, 0) + 1, 5)
                     last_failure_time[chain] = time.time()
 
-            save_state({"last_block": last_block})
+            save_state({"last_block": last_block, "unread": unread})
             if stop_event:
                 stop_event.wait(interval)
             else:
@@ -237,33 +246,49 @@ def run_monitor(stop_event=None, dispatcher_class=None, on_event=None):
         loop.close()
 
 
-def _check_events(
-    w3, address, label, chain,
-    from_block, to_block, watch_events,
-    dispatcher, config, loop, on_event=None
+def _report(message, on_event):
+    """Tell the terminal, and the dashboard when it is running."""
+    print(message)
+    if on_event:
+        on_event(message)
+
+
+def _range_may_be_too_wide(error):
+    """Whether the endpoint answered, but might accept fewer blocks at a time."""
+    if isinstance(error, RequestException):
+        return error.response is not None and error.response.status_code in (400, 413)
+    return True
+
+
+def _check_event(
+    w3, entry, chain, event_name,
+    dispatcher, config, loop, on_event,
+    from_block, to_block
 ):
-    """Check for watched events on a contract."""
-    filters_cfg = config.get("filters", {})
-    min_val = filters_cfg.get("min_transfer_value", 0.0)
+    """Alert on one event of a contract. Returns the last block it has read."""
+    address = entry["address"]
+    label = entry.get("label", address[:10])
+    min_val = config.get("filters", {}).get("min_transfer_value", 0.0)
 
-    for event_name in watch_events:
-        sig = EVENT_SIGS.get(event_name)
-        if not sig:
-            continue
-
-        decimals = 18
-        if event_name in {"Transfer", "Approval"}:
-            decimals = get_token_decimals(w3, address)
-
+    done, step = from_block, to_block - from_block
+    while done < to_block:
+        last = min(done + step, to_block)
         try:
+            decimals = 18
+            if event_name in {"Transfer", "Approval"}:
+                decimals = get_token_decimals(w3, address)
             logs = w3.eth.get_logs({
-                "fromBlock": from_block + 1,
-                "toBlock": to_block,
+                "fromBlock": done + 1,
+                "toBlock": last,
                 "address": Web3.to_checksum_address(address),
-                "topics": [sig]
+                "topics": [EVENT_SIGS[event_name]]
             })
-        except Exception:
-            continue
+        except Exception as e:
+            if step > 1 and _range_may_be_too_wide(e):
+                step //= 2
+                continue
+            print(f"[!] {event_name} check error on {label}: {e}")
+            break
 
         for log in logs:
             details = _parse_log(
@@ -303,6 +328,10 @@ def _check_events(
             )
             if on_event:
                 on_event(alert_msg)
+
+        done = last
+
+    return done
 
 
 def _parse_log(w3, event_name, log, min_val, decimals=18):
@@ -352,25 +381,28 @@ def _parse_log(w3, event_name, log, min_val, decimals=18):
 
 
 def _check_admin_calls(
-    w3, address, label, chain,
-    from_block, to_block,
-    dispatcher, loop, on_event=None
+    w3, contracts, chain,
+    dispatcher, loop, on_event, stop_event,
+    from_block, to_block
 ):
-    """Check blocks for admin function calls."""
-    addr_lower = address.lower()
+    """Alert on admin calls to any of the contracts. Returns the last block it has read."""
+    watched = {entry["address"].lower(): entry for entry in contracts}
+    done = from_block
     try:
-        for block_num in range(from_block + 1, to_block + 1):
+        while done < to_block and not (stop_event and stop_event.is_set()):
             block = w3.eth.get_block(
-                block_num, full_transactions=True
+                done + 1, full_transactions=True
             )
             for tx in block.get("transactions", []):
-                to = (tx.get("to") or "").lower()
-                if to != addr_lower:
+                entry = watched.get((tx.get("to") or "").lower())
+                if entry is None:
                     continue
                 # web3 returns the input as bytes, not as a hex string
                 sel = "0x" + bytes(HexBytes(tx.get("input") or b"")[:4]).hex()
                 fname = ADMIN_SIG_BY_SELECTOR.get(sel)
                 if fname:
+                    address = entry["address"]
+                    label = entry.get("label", address[:10])
                     event_type = f"ADMIN: {fname}()"
                     msg = format_alert(
                         event_type=event_type,
@@ -395,8 +427,10 @@ def _check_admin_calls(
                     )
                     if on_event:
                         on_event(msg)
+            done += 1
     except Exception as e:
-        print(f"[!] Admin check error on {label}: {e}")
+        print(f"[!] Admin check error on {chain}: {e}")
+    return done
 
 
 def get_token_decimals(w3, address):
@@ -409,8 +443,10 @@ def get_token_decimals(w3, address):
             address=addr, abi=ERC20_DECIMALS_ABI
         )
         decimals = contract.functions.decimals().call()
+    except RequestException:
+        raise  # the endpoint failed, which says nothing about the token
     except Exception:
-        decimals = 18
+        return 18
     _token_decimals[addr] = decimals
     return decimals
 

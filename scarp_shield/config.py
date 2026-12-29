@@ -39,9 +39,9 @@ DEFAULT_CONFIG = {
     "rpc_endpoints": {
         "ethereum": "https://ethereum-rpc.publicnode.com",
         "polygon": "https://polygon-bor-rpc.publicnode.com",
-        "bsc": "https://bsc-dataseed.binance.org",
+        "bsc": "https://bsc-rpc.publicnode.com",
         "arbitrum": "https://arb1.arbitrum.io/rpc",
-        "base": "https://mainnet.base.org",
+        "base": "https://base-rpc.publicnode.com",
     },
     "poll_interval_seconds": 15,
     "alerts": {

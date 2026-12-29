@@ -85,6 +85,65 @@ def test_saving_settings_keeps_the_stored_secrets(signed_in, discord, saved):
     assert saved()["alerts"]["discord"] == {"enabled": True, "settings": {"webhook_url": HOOK}}
 
 
+def email(**changes):
+    return {
+        "smtp_host": "mail.example", "smtp_port": 587, "smtp_user": "watch",
+        "smtp_password": "hunter2", "from_address": "a@example.com",
+        "to_addresses": ["b@example.com"], **changes,
+    }
+
+
+@pytest.fixture
+def every_secret(discord):
+    settings = config.load_config()
+    config.configure_alert(settings, "slack", True, webhook_url=HOOK)
+    config.configure_alert(settings, "telegram", True, bot_token="123:secret", chat_id="42")
+    config.configure_alert(settings, "email", True, **email())
+    config.save_config(settings)
+
+
+@pytest.mark.parametrize("path", ["/api/alerts", "/api/config"])
+def test_stored_secrets_never_leave_the_server(signed_in, every_secret, path):
+    page = signed_in.get(path).text
+
+    for secret in (HOOK, "123:secret", "hunter2"):
+        assert secret not in page
+    assert page.count("********") == 4
+    assert "mail.example" in page
+
+
+def test_the_alerts_page_saves_without_retyping_the_secret(signed_in, every_secret, saved):
+    shown = signed_in.get("/api/alerts").json
+    for channel in ("discord", "slack", "telegram", "email"):
+        response = signed_in.post(
+            f"/api/setup/{channel}", json=shown[channel]["settings"], headers=signed_in.headers
+        )
+        assert response.status_code == 200
+
+    stored = saved()["alerts"]
+    assert stored["discord"]["settings"]["webhook_url"] == HOOK
+    assert stored["slack"]["settings"]["webhook_url"] == HOOK
+    assert stored["telegram"]["settings"]["bot_token"] == "123:secret"
+    assert stored["email"]["settings"] == email()
+
+
+def test_a_new_mail_server_needs_the_password_again(signed_in, every_secret, saved):
+    """Otherwise a test alert would hand the stored password to any server named here."""
+    moved = email(smtp_host="evil.example", smtp_password="********")
+    whole = signed_in.get("/api/config").json
+    whole["alerts"]["email"]["settings"] = moved
+
+    for path, payload in (("/api/setup/email", moved), ("/api/config", whole)):
+        response = signed_in.post(path, json=payload, headers=signed_in.headers)
+        assert response.status_code == 400
+        assert "SMTP password" in response.json["error"]
+    assert saved()["alerts"]["email"]["settings"] == email()
+
+    moved["smtp_password"] = "new"
+    assert signed_in.post("/api/setup/email", json=moved, headers=signed_in.headers).status_code == 200
+    assert saved()["alerts"]["email"]["settings"]["smtp_host"] == "evil.example"
+
+
 def test_a_secret_can_still_be_changed_or_cleared(signed_in, discord, saved):
     shown = signed_in.get("/api/config").json
     for value in ("https://hooks.example/new", ""):
