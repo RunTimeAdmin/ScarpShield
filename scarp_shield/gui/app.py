@@ -203,6 +203,26 @@ def _preserve_secret(existing_value, incoming_value):
     return incoming_value
 
 
+def _mask_secrets(alerts: dict) -> dict:
+    """Copy the alert settings with every stored secret replaced by the placeholder."""
+    masked = copy.deepcopy(alerts)
+    for channel in masked.values():
+        settings = channel.get("settings", {})
+        for key in _SECRET_KEYS & settings.keys():
+            if settings[key]:
+                settings[key] = _MASKED_SECRET
+    return masked
+
+
+def _check_smtp_password(settings: dict, stored: dict) -> None:
+    """Don't send the stored password to a mail server it wasn't entered for."""
+    if (
+        settings.get("smtp_password") == _MASKED_SECRET
+        and settings.get("smtp_host") != stored.get("smtp_host")
+    ):
+        raise ValueError("Enter the SMTP password again to change the mail server")
+
+
 def _restore_masked_secrets(incoming: dict, existing: dict) -> None:
     """Put stored secrets back where the dashboard returned its placeholder."""
     for name, channel in (incoming.get("alerts") or {}).items():
@@ -210,6 +230,7 @@ def _restore_masked_secrets(incoming: dict, existing: dict) -> None:
         if not isinstance(settings, dict):
             continue
         stored = existing["alerts"].get(name, {}).get("settings", {})
+        _check_smtp_password(settings, stored)
         for key in _SECRET_KEYS & settings.keys():
             settings[key] = _preserve_secret(stored.get(key, ""), settings[key])
 
@@ -428,7 +449,7 @@ def register_routes(app: Flask):
     @app.route("/api/alerts", methods=["GET"])
     def api_alerts():
         config = load_config()
-        alerts_cfg = config.get("alerts", {})
+        alerts_cfg = _mask_secrets(config.get("alerts", {}))
         result = {}
         for name, channel in alerts_cfg.items():
             result[name] = {
@@ -492,6 +513,7 @@ def register_routes(app: Flask):
             .get("settings", {})
         )
         try:
+            _check_smtp_password(data, existing)
             config = configure_alert(
                 config, "email", enabled=True,
                 smtp_host=data.get("smtp_host", ""),
@@ -569,15 +591,8 @@ def register_routes(app: Flask):
     @app.route("/api/config", methods=["GET"])
     def api_config_get():
         config = load_config()
-        safe_config = copy.deepcopy(config)
-        alerts = safe_config.get("alerts", {})
-        for channel_name, channel_cfg in alerts.items():
-            settings = channel_cfg.get("settings", {})
-            for key in _SECRET_KEYS:
-                if key in settings and isinstance(settings[key], str):
-                    if settings[key]:
-                        settings[key] = "********"
-        return jsonify(safe_config)
+        config["alerts"] = _mask_secrets(config.get("alerts", {}))
+        return jsonify(config)
 
     @app.route("/api/config", methods=["POST"])
     def api_config_update():
@@ -591,7 +606,10 @@ def register_routes(app: Flask):
         if data.get("_full_replace") or "contracts" in data:
             replacement = dict(data)
             replacement.pop("_full_replace", None)
-            _restore_masked_secrets(replacement, load_config())
+            try:
+                _restore_masked_secrets(replacement, load_config())
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
             save_config(replacement)
             return jsonify({"success": True})
 

@@ -312,7 +312,7 @@
       toggleEditMode();
       showToast('Configuration saved', 'success');
     } catch (err) {
-      showToast('Failed to save configuration', 'error');
+      showToast(err.data?.error || 'Failed to save configuration', 'error');
     }
   }
 
