@@ -35,6 +35,8 @@ class FakeChain(JSONBaseProvider):
         self.logs = []
         self.transactions = {}
         self.extra_data = extra_data
+        self.calls = []
+        self.fail = lambda method, params: None
 
     def add_log(self, event, topics, value=None, block=101):
         self.logs.append({
@@ -60,6 +62,11 @@ class FakeChain(JSONBaseProvider):
         })
 
     def make_request(self, method, params):
+        """Answer a call. `fail` can raise, or return an error for the node to give."""
+        self.calls.append((method, params))
+        error = self.fail(method, params)
+        if error:
+            return {"jsonrpc": "2.0", "id": 1, "error": error}
         return {"jsonrpc": "2.0", "id": 1, "result": self.answer(method, params)}
 
     def answer(self, method, params):
@@ -101,15 +108,24 @@ def isolated(tmp_path, monkeypatch):
 
 @pytest.fixture
 def watch(monkeypatch):
-    """Run the monitor over a chain's new blocks and return the alerts it raised."""
+    """Run the monitor over a chain's new blocks and return the alerts it raised.
 
-    def run(chain, new_head=101, filters=None, network="ethereum"):
+    `then` holds what happens between one poll and the next. `restart` keeps the
+    saved state from the run before.
+    """
+
+    def run(
+        chain, new_head=101, filters=None, network="ethereum",
+        then=(), restart=False, on_event=None,
+    ):
         config = config_module.load_config()
         config["filters"].update(filters or {})
         config_module.add_contract(config, VAULT, "Vault", network)
         config_module.save_config(config)
-        monitor.save_state({"last_block": {network: chain.head}})
+        if not restart:
+            monitor.save_state({"last_block": {network: chain.head}})
         chain.head = new_head
+        between = list(then)
         monkeypatch.setattr(monitor.Web3, "HTTPProvider", lambda url, request_kwargs: chain)
 
         raised = []
@@ -124,12 +140,16 @@ def watch(monkeypatch):
             async def dispatch(self, message, metadata=None):
                 raised.append({**metadata, "message": message})
 
-        class OnePass(threading.Event):
+        class Polls(threading.Event):
             def wait(self, timeout=None):
-                self.set()
-                return True
+                if between:
+                    between.pop(0)()
+                else:
+                    self.set()
+                return self.is_set()
 
-        monitor.run_monitor(stop_event=OnePass(), dispatcher_class=Recorder)
+        chain.stop = Polls()
+        monitor.run_monitor(chain.stop, Recorder, on_event)
         return raised
 
     return run

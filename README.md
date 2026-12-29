@@ -120,6 +120,8 @@ Ethereum, Polygon, BSC, Arbitrum, Base (add custom RPCs in config.json)
 - OwnershipTransferred events
 - Admin function calls (pause, transferOwnership, upgradeTo, etc.)
 
+If an RPC endpoint fails, or ScarpShield was stopped for a while, it reads the blocks it missed, up to 2,000 back. That is about 7 hours on Ethereum and 7 minutes on Base.
+
 ## Config
 
 All runtime settings are stored in `config.json`. To get started, copy `config.example.json` to `config.json` and edit the values, or use `python main.py init` to generate one automatically.
