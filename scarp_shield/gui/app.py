@@ -96,8 +96,6 @@ def run_monitor_background(stop_evt: threading.Event):
 
 def setup_auth(app: Flask, password: str):
     """Configure session-based authentication for the Flask app."""
-    if not app.secret_key:
-        app.secret_key = os.environ.get("SCARPSHIELD_GUI_SECRET") or os.urandom(32).hex()
     app.config.update(
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
