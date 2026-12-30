@@ -40,6 +40,19 @@ def test_pages_and_data_need_a_login(client, path):
     assert response.location == "/login"
 
 
+def test_the_dashboard_works_without_a_password():
+    client = create_app().test_client()
+
+    for path in ("/", "/contracts", "/alerts", "/logs", "/settings"):
+        assert client.get(path).status_code == 200
+
+    with client.session_transaction() as session:
+        headers = {**SAME_ORIGIN, "X-CSRF-Token": session["csrf_token"]}
+    added = client.post("/api/contracts", json={"address": VAULT}, headers=headers)
+    assert added.status_code in (200, 201)
+    assert client.post("/api/contracts", json={"address": VAULT}).status_code == 403
+
+
 def test_a_wrong_password_is_refused(client):
     assert client.post("/login", data={"password": "guess"}).status_code == 401
     assert client.get("/").status_code == 302
